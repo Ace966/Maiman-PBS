@@ -6,20 +6,14 @@ DeviceService::DeviceService(CommunicationConnection& connection, DeviceReposito
       m_state(connection.isConnected() ? State::Connected : State::Disconnected), m_pollTimer(this) {
     Q_ASSERT(thread() == connection.thread());
     Q_ASSERT(thread() == repository.thread());
-    bindCallbacks();
+    connect(&m_connection, &CommunicationConnection::connectionChanged,
+        this, &DeviceService::onConnectionChanged, Qt::DirectConnection);
+    connect(&m_connection, &CommunicationConnection::requestFinished,
+        this, &DeviceService::onRequestFinished, Qt::DirectConnection);
     m_pollTimer.setSingleShot(true);
     m_pollTimer.setTimerType(Qt::PreciseTimer);
     m_pollTimer.setInterval(50); // Pace polling and waits for manual traffic.
     connect(&m_pollTimer, &QTimer::timeout, this, &DeviceService::pollNext);
-}
-
-void DeviceService::bindCallbacks() {
-    // Retire this service's old in-flight deliveries before a new session can become Connected.
-    QObject::disconnect(&m_connection, nullptr, this, nullptr);
-    connect(&m_connection, &CommunicationConnection::connectionChanged,
-        this, &DeviceService::onConnectionChanged, Qt::DirectConnection);
-    m_results = connect(&m_connection, &CommunicationConnection::requestFinished,
-        this, &DeviceService::onRequestFinished, Qt::DirectConnection);
 }
 
 void DeviceService::setState(State state, const QString& error) {
@@ -37,23 +31,25 @@ void DeviceService::setState(State state, const QString& error) {
 
 bool DeviceService::connectDevice(const SerialSettings& settings) {
     if (!m_connection.connectPort(settings)) return false;
-    bindCallbacks();
     setState(State::Connecting);
     return true;
 }
 
 bool DeviceService::connectTcpDevice(const TcpSettings& settings) {
     if (!m_connection.connectTcp(settings)) return false;
-    bindCallbacks();
     setState(State::Connecting);
     return true;
 }
 
 bool DeviceService::disconnectDevice() {
     if (!m_connection.disconnectPort()) return false;
-    QObject::disconnect(m_results);
     setState(State::Disconnected);
     return true;
+}
+
+bool DeviceService::sendCommand(quint16 registerCode, quint16 commandValue) {
+    if (m_state != State::Connected) return false;
+    return m_connection.write(registerCode, commandValue);
 }
 
 bool DeviceService::setPollingList(const QList<PollEntry>& entries) {
@@ -94,25 +90,22 @@ void DeviceService::pollNext() {
 }
 
 void DeviceService::onConnectionChanged(bool connected, const QString& error) {
-    if (m_state == State::Disconnected) return;
+    if (!m_connection.isCurrentNotification() || m_state == State::Disconnected) return;
     if (connected) {
         if (m_state == State::Connecting) setState(State::Connected);
         return;
     }
     if (m_state == State::Connecting || !error.isEmpty()) {
-        QObject::disconnect(m_results);
         setState(State::Error, error);
     } else if (m_state != State::Error) {
-        QObject::disconnect(m_results);
         setState(State::Disconnected);
     }
 }
 
 void DeviceService::onRequestFinished(const CommunicationWorker::Result& result) {
-    if (m_state != State::Connected) return;
+    if (!m_connection.isCurrentNotification() || m_state != State::Connected) return;
     using Outcome = CommunicationWorker::Outcome;
     if (result.outcome == Outcome::Timeout || result.outcome == Outcome::TransportError) {
-        QObject::disconnect(m_results);
         setState(State::Error, result.error);
         return;
     }

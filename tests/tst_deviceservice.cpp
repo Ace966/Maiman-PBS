@@ -1,4 +1,6 @@
 #include "DeviceService.h"
+#include "GuiFactory.h"
+#include "XmlConfigLoader.h"
 #include "FakeCommunicationSource.h"
 
 #include <QPointer>
@@ -6,6 +8,7 @@
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QtTest>
+#include <utility>
 
 namespace {
 using State = DeviceService::State;
@@ -27,12 +30,14 @@ struct Fixture {
 public:
     QSharedPointer<SourceState> source = QSharedPointer<SourceState>::create();
     CommunicationConnection connection{[state = source] { return new FakeSource(state); }};
-    DeviceRepository repository{configuration()};
+    DeviceRepository repository;
     DeviceService service{connection, repository};
     QSignalSpy requests{&connection, &CommunicationConnection::requestFinished};
     QSignalSpy connectionChanges{&connection, &CommunicationConnection::connectionChanged};
     QSignalSpy states{&service, &DeviceService::stateChanged};
     QSignalSpy changes{&repository, &DeviceRepository::propertyChanged};
+
+    explicit Fixture(DeviceConfiguration selected = configuration()) : repository(std::move(selected)) {}
 
     void open() {
         if (!service.connectDevice({"FAKE", 115200})) qFatal("Service fixture open rejected");
@@ -55,6 +60,14 @@ public:
 class DeviceServiceTests : public QObject {
     Q_OBJECT
 private slots:
+    void channelCommands_data();
+    void channelCommands();
+    void commandLifecycle();
+    void commandQueueRejection();
+    void commandOpaqueForwarding();
+    void commandFailure_data();
+    void commandFailure();
+    void commandWhilePolling();
     void pollingSchedule();
     void pollingManualTrafficAndWritePriority();
     void pollingFailure_data();
@@ -62,6 +75,9 @@ private slots:
     void pollingListChanges();
     void pollingStaleReconnect();
     void pollingRejectedAdmission();
+    void nestedEarlierFailureObserver_data();
+    void nestedEarlierFailureObserver();
+    void rejectedNestedControlPreservesRead();
     void lifecycle();
     void readUpdatesRepository();
     void failedRead_data();
@@ -649,6 +665,280 @@ void DeviceServiceTests::pollingRejectedAdmission() {
     QTest::qWait(70);
     QCOMPARE(wakeups.size(), stopped);
     f.finish();
+}
+
+void DeviceServiceTests::channelCommands_data() {
+    QTest::addColumn<quint16>("modelId");
+    QTest::addColumn<int>("cardIndex");
+    QTest::addColumn<int>("commandIndex");
+    QTest::addColumn<QByteArray>("expectedWrite");
+    QTest::newRow("CH1-START") << quint16(0x1700) << 0 << 0 << QByteArray("P0011 0008\r");
+    QTest::newRow("CH1-STOP") << quint16(0x1700) << 0 << 1 << QByteArray("P0011 0010\r");
+    QTest::newRow("CH1-CC") << quint16(0x1700) << 0 << 2 << QByteArray("P0011 0020\r");
+    QTest::newRow("CH1-CV") << quint16(0x1700) << 0 << 3 << QByteArray("P0011 0040\r");
+    QTest::newRow("CH2-START") << quint16(0x1700) << 1 << 0 << QByteArray("P0021 0008\r");
+    QTest::newRow("CH16-CV") << quint16(0x1701) << 15 << 3 << QByteArray("P0101 0040\r");
+}
+
+void DeviceServiceTests::channelCommands() {
+    QFETCH(quint16, modelId);
+    QFETCH(int, cardIndex);
+    QFETCH(int, commandIndex);
+    QFETCH(QByteArray, expectedWrite);
+    const auto config = XmlConfigLoader::loadModel(QFINDTESTDATA("../config/device_db.xml"), modelId);
+    QVERIFY(config);
+    const auto gui = GuiFactory::create(QFINDTESTDATA("../config/device_gui.xml"), *config);
+    QVERIFY(gui);
+    QVERIFY(cardIndex < gui->cards.size());
+    const auto& card = gui->cards.at(cardIndex);
+    const quint16 commands[] = {card.startCode, card.stopCode, card.ccCode, card.cvCode};
+    Fixture f(*config);
+    f.open();
+    QTRY_COMPARE(f.service.state(), State::Connected);
+    QVERIFY(f.connection.read(card.state, 5000));
+    QTRY_COMPARE(f.source->submissions(), 1);
+    const auto responsePrefix = "K" + QByteArray::number(card.state, 16).rightJustified(4, '0').toUpper();
+    f.input(responsePrefix + " 0000");
+    QTRY_COMPARE(f.requests.size(), 1);
+    QCOMPARE(f.repository.value(card.state).toUInt(), uint(0));
+    QCOMPARE(f.changes.size(), 1);
+    QVERIFY(f.service.sendCommand(card.state, commands[commandIndex]));
+    QCOMPARE(f.repository.value(card.state).toUInt(), uint(0));
+    QCOMPARE(f.changes.size(), 1); // Admission alone is not confirmation.
+    QTRY_COMPARE(f.requests.size(), 2);
+    QCOMPARE(f.result(1).kind, CommunicationWorker::Kind::Write);
+    QCOMPARE(f.result(1).outcome, Outcome::BytesSent);
+    QCOMPARE(f.result(1).parameter, card.state);
+    QCOMPARE(f.result(1).value, commands[commandIndex]);
+    QCOMPARE(f.repository.value(card.state).toUInt(), uint(0));
+    QCOMPARE(f.changes.size(), 1);
+    const auto wire = PICTextProtocol::encodeRead(card.state) + expectedWrite;
+    QCOMPARE(f.source->bytes(), wire);
+    QTest::qWait(70);
+    QCOMPARE(f.source->bytes(), wire); // No implicit Read-after-Write or retry.
+    QVERIFY(f.connection.read(card.state, 5000));
+    QTRY_COMPARE(f.source->submissions(), 3);
+    f.input(responsePrefix + " 0006");
+    QTRY_COMPARE(f.requests.size(), 3);
+    QCOMPARE(f.repository.value(card.state).toUInt(), uint(6));
+    QCOMPARE(f.changes.size(), 2); // Confirmed status comes from Read, not the command value.
+    f.finish();
+}
+
+void DeviceServiceTests::commandLifecycle() {
+    Fixture f;
+    QVERIFY(!f.service.sendCommand(0x0017, 8));
+    QVERIFY(f.source->bytes().isEmpty());
+    f.source->failOpen = true;
+    f.open();
+    QCOMPARE(f.service.state(), State::Connecting);
+    QVERIFY(!f.service.sendCommand(0x0017, 8));
+    QTRY_COMPARE(f.service.state(), State::Error);
+    QVERIFY(!f.service.sendCommand(0x0017, 8));
+    QVERIFY(f.requests.isEmpty());
+    {
+        QMutexLocker lock(&f.source->mutex);
+        f.source->failOpen = false;
+    }
+    f.open();
+    QTRY_COMPARE(f.service.state(), State::Connected);
+    QVERIFY(f.service.sendCommand(0x0017, 8));
+    QTRY_COMPARE(f.requests.size(), 1);
+    QCOMPARE(f.result(0).outcome, Outcome::BytesSent);
+    QVERIFY(f.service.disconnectDevice());
+    QVERIFY(!f.service.sendCommand(0x0017, 8));
+    f.finish();
+}
+
+void DeviceServiceTests::commandQueueRejection() {
+    Fixture f;
+    f.source->buffered = true; // Hold local output so all admitted credits remain outstanding.
+    f.open();
+    QTRY_COMPARE(f.service.state(), State::Connected);
+    for (int i = 0; i < CommunicationWorker::QueueCapacity; ++i)
+        QVERIFY(f.service.sendCommand(0x0017, quint16(i)));
+    QCOMPARE(f.connection.outstanding(), CommunicationWorker::QueueCapacity);
+    QVERIFY(!f.service.sendCommand(0x0017, 8));
+    QCOMPARE(f.connection.outstanding(), CommunicationWorker::QueueCapacity);
+    QVERIFY(f.changes.isEmpty());
+    f.finish();
+    QCOMPARE(f.requests.size(), CommunicationWorker::QueueCapacity);
+    QVERIFY(f.changes.isEmpty());
+}
+
+void DeviceServiceTests::commandOpaqueForwarding() {
+    Fixture f;
+    f.open();
+    QTRY_COMPARE(f.service.state(), State::Connected);
+    QVERIFY(f.service.sendCommand(0xF123, 0xABCD)); // Service does not own register/command classification.
+    QTRY_COMPARE(f.requests.size(), 1);
+    QCOMPARE(f.source->bytes(), QByteArray("PF123 ABCD\r"));
+    QCOMPARE(f.result(0).parameter, quint16(0xF123));
+    QCOMPARE(f.result(0).value, quint16(0xABCD));
+    QVERIFY(f.changes.isEmpty());
+    f.finish();
+}
+
+void DeviceServiceTests::commandFailure_data() {
+    QTest::addColumn<int>("outcome");
+    QTest::newRow("device-error") << int(Outcome::DeviceError);
+    QTest::newRow("transport") << int(Outcome::TransportError);
+    QTest::newRow("timeout") << int(Outcome::Timeout);
+}
+
+void DeviceServiceTests::commandFailure() {
+    QFETCH(int, outcome);
+    Fixture f;
+    QVERIFY(f.repository.update(0x0017, 100));
+    if (outcome == int(Outcome::DeviceError)) f.source->early = QByteArray("EFFFF") + char(13);
+    if (outcome == int(Outcome::TransportError)) f.source->failWrite = true;
+    if (outcome == int(Outcome::Timeout)) f.source->buffered = true;
+    f.open();
+    QTRY_COMPARE(f.service.state(), State::Connected);
+    QVERIFY(f.service.sendCommand(0x0017, 8));
+    QTRY_COMPARE(f.requests.size(), 1);
+    QCOMPARE(f.result(0).outcome, Outcome(outcome));
+    QCOMPARE(f.repository.value(0x0017).toDouble(), 1.0);
+    QCOMPARE(f.changes.size(), 1);
+    if (outcome == int(Outcome::DeviceError)) {
+        QCOMPARE(f.result(0).errorCode, quint16(0xFFFF));
+        QCOMPARE(f.service.state(), State::Connected);
+    } else {
+        QCOMPARE(f.service.state(), State::Error);
+        QVERIFY(!f.service.sendCommand(0x0017, 8));
+    }
+    QTest::qWait(70);
+    QCOMPARE(f.requests.size(), 1);
+    f.finish();
+}
+
+void DeviceServiceTests::commandWhilePolling() {
+    Fixture f;
+    using Priority = DeviceService::PollPriority;
+    QVERIFY(f.service.setPollingList({{0x0017, Priority::High}, {0x0801, Priority::Low}}));
+    f.open();
+    QTRY_COMPARE(f.source->submissions(), 1);
+    QVERIFY(f.connection.read(0x0017, 5000)); // Queue a Read so Write priority is observable.
+    QVERIFY(f.service.sendCommand(0x0801, 8));
+    QVERIFY(!f.repository.value(0x0801).isValid());
+    f.input("K0017 0064");
+    QTRY_COMPARE(f.source->submissions(), 3);
+    QTRY_COMPARE(f.requests.size(), 2);
+    QCOMPARE(f.result(1).kind, CommunicationWorker::Kind::Write);
+    QCOMPARE(f.result(1).outcome, Outcome::BytesSent);
+    QCOMPARE(f.source->bytes(), QByteArray("J0017\rP0801 0008\rJ0017\r"));
+    QVERIFY(!f.repository.value(0x0801).isValid());
+    QTest::qWait(120);
+    QCOMPARE(f.source->submissions(), 3);
+    QCOMPARE(f.connection.outstanding(), 1);
+    f.input("K0017 00C8");
+    QTRY_COMPARE(f.requests.size(), 3);
+    QTRY_COMPARE(f.source->submissions(), 4); // Second High pass continues after the command/manual Read.
+    QCOMPARE(f.connection.outstanding(), 1);
+    QTest::qWait(120);
+    QCOMPARE(f.source->submissions(), 4);
+    f.input("K0017 012C");
+    QTRY_COMPARE(f.requests.size(), 4);
+    QTRY_COMPARE(f.source->submissions(), 5); // Low is still visited.
+    QCOMPARE(f.source->bytes(), QByteArray("J0017\rP0801 0008\rJ0017\rJ0017\rJ0801\r"));
+    QVERIFY(f.service.setPollingList({}));
+    f.input("K0801 0002");
+    QTRY_COMPARE(f.requests.size(), 5);
+    QCOMPARE(f.repository.value(0x0801).toUInt(), uint(2));
+    QTest::qWait(70);
+    QCOMPARE(f.source->submissions(), 5);
+    f.finish();
+}
+
+void DeviceServiceTests::nestedEarlierFailureObserver_data() {
+    QTest::addColumn<bool>("reopenSucceeds");
+    QTest::newRow("successful-reconnect") << true;
+    QTest::newRow("failed-reconnect") << false;
+}
+
+void DeviceServiceTests::nestedEarlierFailureObserver() {
+    QFETCH(bool, reopenSucceeds);
+    auto source = QSharedPointer<SourceState>::create();
+    CommunicationConnection connection([source] { return new FakeSource(source); });
+    DeviceRepository repository(configuration());
+    QPointer<DeviceService> active;
+    bool replaced = false;
+    bool newAttemptFinished = false;
+    connect(&connection, &CommunicationConnection::requestFinished, &connection, [&](const Result& result) {
+        if (!active || replaced || result.outcome != Outcome::TransportError) return;
+        replaced = true;
+        {
+            QMutexLocker lock(&source->mutex);
+            source->failOpen = !reopenSucceeds;
+        }
+        QSignalSpy next(active.data(), &DeviceService::stateChanged);
+        const bool accepted = active->connectDevice({"NEW", 9600});
+        newAttemptFinished = accepted && next.wait(2000);
+    });
+    DeviceService service(connection, repository);
+    active = &service;
+    QSignalSpy connections(&connection, &CommunicationConnection::connectionChanged);
+    QSignalSpy changes(&repository, &DeviceRepository::propertyChanged);
+    QVERIFY(service.connectDevice({"OLD", 115200}));
+    QTRY_COMPARE(service.state(), State::Connected);
+    QVERIFY(connection.read(0x0017, 5000));
+    QTRY_COMPARE(source->submissions(), 1);
+    {
+        QMutexLocker lock(&source->mutex);
+        source->fault();
+        source->changed.wakeAll();
+    }
+    QTRY_VERIFY(newAttemptFinished);
+    QCOMPARE(service.state(), reopenSucceeds ? State::Connected : State::Error);
+    QCOMPARE(service.errorString(), reopenSucceeds ? QString() : QStringLiteral("open failed"));
+    QCOMPARE(connections.size(), 2); // Old fatal close cannot follow a newer open acknowledgement.
+    QVERIFY(!repository.value(0x0017).isValid());
+    QVERIFY(changes.isEmpty());
+    if (reopenSucceeds) {
+        QVERIFY(connection.read(0x0017, 5000));
+        QTRY_COMPARE(source->submissions(), 2);
+        {
+            QMutexLocker lock(&source->mutex);
+            source->input(QByteArray("K0017 01F4") + char(13));
+            source->changed.wakeAll();
+        }
+        QTRY_COMPARE(changes.size(), 1);
+        QCOMPARE(repository.value(0x0017).toDouble(), 5.0);
+    }
+    QVERIFY(service.disconnectDevice());
+    connection.shutdown();
+    QCOMPARE(source->created, source->destroyed);
+    QCOMPARE(source->affinityErrors, 0);
+}
+
+void DeviceServiceTests::rejectedNestedControlPreservesRead() {
+    auto source = QSharedPointer<SourceState>::create();
+    CommunicationConnection connection([source] { return new FakeSource(source); });
+    DeviceRepository repository(configuration());
+    QPointer<DeviceService> active;
+    bool rejected = false;
+    connect(&connection, &CommunicationConnection::requestFinished, &connection, [&](const Result& result) {
+        if (active && result.outcome == Outcome::ReadResponse)
+            rejected = !active->connectTcpDevice({QString(), 0});
+    });
+    DeviceService service(connection, repository);
+    active = &service;
+    QSignalSpy changes(&repository, &DeviceRepository::propertyChanged);
+    QVERIFY(service.connectDevice({"OLD", 115200}));
+    QTRY_COMPARE(service.state(), State::Connected);
+    QVERIFY(connection.read(0x0017, 5000));
+    QTRY_COMPARE(source->submissions(), 1);
+    {
+        QMutexLocker lock(&source->mutex);
+        source->input(QByteArray("K0017 0164") + char(13));
+        source->changed.wakeAll();
+    }
+    QTRY_COMPARE(changes.size(), 1);
+    QVERIFY(rejected);
+    QCOMPARE(service.state(), State::Connected);
+    QCOMPARE(repository.value(0x0017).toDouble(), 3.56);
+    QVERIFY(service.disconnectDevice());
+    connection.shutdown();
 }
 
 QTEST_GUILESS_MAIN(DeviceServiceTests)

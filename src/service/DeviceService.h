@@ -3,14 +3,13 @@
 #include "CommunicationConnection.h"
 #include "DeviceRepository.h"
 
-#include <QMetaObject>
 #include <QObject>
 #include <QList>
 #include <QTimer>
 #include <optional>
 
 // Application owns both dependencies; they outlive this service and share its thread.
-// Use the service for lifecycle controls; submit manual reads/writes through the existing connection.
+// Use the service for lifecycle controls and commands; other manual requests use the connection.
 class DeviceService : public QObject {
     Q_OBJECT
 public:
@@ -30,13 +29,16 @@ public:
     bool connectDevice(const SerialSettings& settings);
     bool connectTcpDevice(const TcpSettings& settings);
     bool disconnectDevice();
+    // True admits an asynchronous Write; device confirmation requires a later Read.
+    bool sendCommand(quint16 registerCode, quint16 commandValue);
+    // Unique known registers; invalid input leaves the previous list intact. Empty disables polling.
+    // Replacing the list does not cancel an already admitted Read.
     bool setPollingList(const QList<PollEntry>& entries);
 
 signals:
     void stateChanged(DeviceService::State state);
 
 private:
-    void bindCallbacks();
     void armPolling();
     void pollNext();
     void setState(State state, const QString& error = {});
@@ -45,7 +47,6 @@ private:
 
     CommunicationConnection& m_connection;
     DeviceRepository& m_repository;
-    QMetaObject::Connection m_results;
     State m_state;
     QString m_error;
     QTimer m_pollTimer;

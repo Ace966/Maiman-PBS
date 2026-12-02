@@ -1,6 +1,7 @@
 #include "CommunicationConnection.h"
 #include <QCoreApplication>
 #include <QEvent>
+#include <QScopedValueRollback>
 #include <utility>
 
 CommunicationConnection::CommunicationConnection(CommunicationWorker::SourceFactory factory, QObject* parent)
@@ -17,12 +18,17 @@ CommunicationConnection::CommunicationConnection(CommunicationWorker::SourceFact
 CommunicationConnection::~CommunicationConnection() { shutdown(); }
 void CommunicationConnection::onConnectionChanged(bool connected, const QString& error) {
     if (m_shutdown) return;
+    QScopedValueRollback<quint64> notification(m_notificationSession, m_session);
     m_connected = connected;
     m_controlPending = false;
     emit connectionChanged(connected, error);
 }
 
 void CommunicationConnection::onRequestFinished(const CommunicationWorker::Result& result) {
+    auto session = m_session;
+    // Old terminals precede the pending control's acknowledgement; shutdown retires all results.
+    if (m_controlPending || m_shutdown) --session;
+    QScopedValueRollback<quint64> notification(m_notificationSession, session);
     (result.kind == CommunicationWorker::Kind::Read ? m_reads : m_writes)--;
     // Old transaction results precede a pending control's acknowledgement in the Worker stream.
     const bool disconnected = !m_shutdown && !m_controlPending && m_connected
@@ -31,7 +37,7 @@ void CommunicationConnection::onRequestFinished(const CommunicationWorker::Resul
     if (disconnected) m_connected = false;
     emit requestFinished(result);
     // A result callback may start a new control or shut down before this notification.
-    if (disconnected && !m_shutdown && !m_controlPending && !m_connected)
+    if (disconnected && session == m_session && !m_shutdown && !m_controlPending && !m_connected)
         emit connectionChanged(false, result.error);
 }
 
@@ -42,6 +48,7 @@ bool CommunicationConnection::connectPort(const SerialSettings& settings) {
     if (settings.comport.trimmed().isEmpty() || settings.comport.contains(QChar(0)) || settings.baudrate <= 0) {
         return false;
     }
+    ++m_session;
     m_connected = false;
     m_controlPending = true;
     m_worker->open(settings);
@@ -51,6 +58,7 @@ bool CommunicationConnection::connectPort(const SerialSettings& settings) {
 bool CommunicationConnection::connectTcp(const TcpSettings& settings) {
     if (m_shutdown || m_controlPending) return false;
     if (settings.host.trimmed().isEmpty() || settings.host.contains(QChar(0)) || settings.port == 0) return false;
+    ++m_session;
     m_connected = false;
     m_controlPending = true;
     m_worker->open(settings);
@@ -61,6 +69,7 @@ bool CommunicationConnection::disconnectPort() {
     if (m_shutdown || m_controlPending) {
         return false;
     }
+    ++m_session;
     m_connected = false;
     m_controlPending = true;
     m_worker->disconnectPort();
@@ -93,6 +102,7 @@ bool CommunicationConnection::submit(CommunicationWorker::Kind kind, quint16 par
 
 void CommunicationConnection::shutdown() {
     if (m_shutdown) return;
+    ++m_session;
     m_shutdown = true;
     m_connected = false;
     m_worker->shutdown();

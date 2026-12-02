@@ -54,7 +54,7 @@ add_test(NAME gui_factory COMMAND GuiFactoryTests -o -,txt
 
 add_executable(DeviceServiceTests tst_deviceservice.cpp)
 set_target_properties(DeviceServiceTests PROPERTIES AUTOMOC ON)
-target_link_libraries(DeviceServiceTests PRIVATE MaimanPBS::Service Qt6::Test)
+target_link_libraries(DeviceServiceTests PRIVATE MaimanPBS::Service MaimanPBS::Config MaimanPBS::GuiConfig Qt6::Test)
 add_test(NAME device_service COMMAND DeviceServiceTests -o -,txt
     -o "${CMAKE_CURRENT_BINARY_DIR}/device-service.txt,txt")
 
@@ -78,6 +78,8 @@ add_test(NAME xml_parser COMMAND XmlParserTests -o -,txt
 set_tests_properties(communication_foundation serial_data_source communication_worker pic_text_protocol device_repository xml_config_loader xml_parser device_factory gui_factory device_service tcp_data_source PROPERTIES TIMEOUT 15)
 # The full Worker suite exceeds 15s; its individual timing assertions are unchanged.
 set_tests_properties(communication_worker PROPERTIES TIMEOUT 30)
+# Full lifecycle/command/polling suite reaches the 15s process limit on Windows; case deadlines stay unchanged.
+set_tests_properties(device_service PROPERTIES TIMEOUT 30)
 
 # Make CTest find Qt and compiler runtime DLLs without a deployment step.
 if(WIN32)

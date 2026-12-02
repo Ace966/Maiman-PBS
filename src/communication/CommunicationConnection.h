@@ -17,6 +17,8 @@ public:
     void shutdown(); // Final, joins outside Worker; create another facade to restart.
     bool isConnected() const { return m_connected; }
     int outstanding() const { return m_reads + m_writes; }
+    // Direct signal handlers can check origin even when an earlier observer reenters the event loop.
+    bool isCurrentNotification() const { return m_notificationSession == m_session; }
 signals:
     void connectionChanged(bool connected, const QString& error);
     void requestFinished(const CommunicationWorker::Result& result);
@@ -28,4 +30,6 @@ private:
     CommunicationWorker* m_worker; // QThread object owned here in the creator thread.
     int m_reads{0}, m_writes{0}; // Outstanding credits, including active and undelivered results.
     bool m_connected{false}, m_controlPending{false}, m_shutdown{false};
+    quint64 m_session{0};
+    quint64 m_notificationSession{0};
 };

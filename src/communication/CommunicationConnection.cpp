@@ -1,12 +1,11 @@
 #include "CommunicationConnection.h"
-#include "serialdatasource.h"
 #include <QCoreApplication>
 #include <QEvent>
 #include <utility>
 
 CommunicationConnection::CommunicationConnection(CommunicationWorker::SourceFactory factory, QObject* parent)
     : QObject(parent),
-      m_worker(new CommunicationWorker(factory ? std::move(factory) : [] { return new SerialDataSource; }, this)) {
+      m_worker(new CommunicationWorker(std::move(factory), this)) {
     qRegisterMetaType<CommunicationWorker::Result>();
     connect(m_worker, &CommunicationWorker::connectionChanged,
         this, &CommunicationConnection::onConnectionChanged, Qt::QueuedConnection);
@@ -43,6 +42,15 @@ bool CommunicationConnection::connectPort(const SerialSettings& settings) {
     if (settings.comport.trimmed().isEmpty() || settings.comport.contains(QChar(0)) || settings.baudrate <= 0) {
         return false;
     }
+    m_connected = false;
+    m_controlPending = true;
+    m_worker->open(settings);
+    return true;
+}
+
+bool CommunicationConnection::connectTcp(const TcpSettings& settings) {
+    if (m_shutdown || m_controlPending) return false;
+    if (settings.host.trimmed().isEmpty() || settings.host.contains(QChar(0)) || settings.port == 0) return false;
     m_connected = false;
     m_controlPending = true;
     m_worker->open(settings);

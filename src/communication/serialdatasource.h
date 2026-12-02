@@ -8,7 +8,8 @@ public:
     using IDataSource::IDataSource;
     ~SerialDataSource() override;
     // Settings are typed and validated by CommunicationConnection.
-    bool open(const SerialSettings& settings) override;
+    bool open(const ConnectionSettings& settings) override;
+    virtual bool open(const SerialSettings& settings);
     void close() override;
     qint64 write(const QByteArray& data) override;
     qint64 read(char* data, qint64 maximum) override;

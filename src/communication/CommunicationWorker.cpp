@@ -1,4 +1,6 @@
 #include "CommunicationWorker.h"
+#include "serialdatasource.h"
+#include "tcpdatasource.h"
 #include <QDeadlineTimer>
 #include <QScopedPointer>
 #include <utility>
@@ -18,7 +20,7 @@ void CommunicationWorker::wakeLocked() {
     }
 }
 
-void CommunicationWorker::open(const SerialSettings& settings) {
+void CommunicationWorker::open(const ConnectionSettings& settings) {
     QMutexLocker lock(&m_mutex);
     if (m_stopping) return;
     m_control = Control{settings, true};
@@ -116,7 +118,9 @@ void CommunicationWorker::run() {
             bool opened = false;
             QString error;
             if (control->opening) {
-                source.reset(m_factory());
+                if (m_factory) source.reset(m_factory());
+                else if (std::holds_alternative<SerialSettings>(control->settings)) source.reset(new SerialDataSource);
+                else source.reset(new TcpDataSource);
                 if (source) {
                     opened = source->open(control->settings);
                     if (!opened) error = source->errorString();

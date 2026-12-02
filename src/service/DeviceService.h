@@ -9,7 +9,8 @@
 #include <QTimer>
 #include <optional>
 
-
+// Application owns both dependencies; they outlive this service and share its thread.
+// Use the service for lifecycle controls; submit manual reads/writes through the existing connection.
 class DeviceService : public QObject {
     Q_OBJECT
 public:
@@ -27,6 +28,7 @@ public:
     State state() const { return m_state; }
     QString errorString() const { return m_error; }
     bool connectDevice(const SerialSettings& settings);
+    bool connectTcpDevice(const TcpSettings& settings);
     bool disconnectDevice();
     bool setPollingList(const QList<PollEntry>& entries);
 

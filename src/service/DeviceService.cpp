@@ -42,6 +42,13 @@ bool DeviceService::connectDevice(const SerialSettings& settings) {
     return true;
 }
 
+bool DeviceService::connectTcpDevice(const TcpSettings& settings) {
+    if (!m_connection.connectTcp(settings)) return false;
+    bindCallbacks();
+    setState(State::Connecting);
+    return true;
+}
+
 bool DeviceService::disconnectDevice() {
     if (!m_connection.disconnectPort()) return false;
     QObject::disconnect(m_results);

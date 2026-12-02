@@ -9,6 +9,7 @@ public:
     explicit CommunicationConnection(CommunicationWorker::SourceFactory factory = {}, QObject* parent = nullptr);
     ~CommunicationConnection() override;
     bool connectPort(const SerialSettings& settings); // True: attempt posted, not yet connected.
+    bool connectTcp(const TcpSettings& settings); // Explicit TCP selection; same asynchronous admission semantics.
     bool disconnectPort();
     bool setInterCommandDelayMs(int delayMs); // Nonnegative; disconnected, no pending connection change.
     bool read(quint16 parameter, int timeoutMs = 1000); // False: rejected, no terminal result.

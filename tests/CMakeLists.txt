@@ -58,13 +58,24 @@ target_link_libraries(DeviceServiceTests PRIVATE MaimanPBS::Service Qt6::Test)
 add_test(NAME device_service COMMAND DeviceServiceTests -o -,txt
     -o "${CMAKE_CURRENT_BINARY_DIR}/device-service.txt,txt")
 
+add_executable(TcpDataSourceTests tst_tcpdatasource.cpp)
+set_target_properties(TcpDataSourceTests PROPERTIES AUTOMOC ON)
+target_link_libraries(TcpDataSourceTests PRIVATE MaimanPBS::Service Qt6::Test)
+add_test(NAME tcp_data_source COMMAND TcpDataSourceTests -o -,txt
+    -o "${CMAKE_CURRENT_BINARY_DIR}/tcp-data-source.txt,txt")
+
+# Manual only: CTest must not depend on the Python emulator.
+add_executable(EmulatorSmokeTests tcp_emulator_smoke.cpp)
+set_target_properties(EmulatorSmokeTests PROPERTIES AUTOMOC ON)
+target_link_libraries(EmulatorSmokeTests PRIVATE MaimanPBS::Service MaimanPBS::Config Qt6::Test)
+
 add_executable(XmlParserTests tst_xmlparser.cpp)
 set_target_properties(XmlParserTests PROPERTIES AUTOMOC ON)
 target_link_libraries(XmlParserTests PRIVATE MaimanPBS::Xml Qt6::Test)
 add_test(NAME xml_parser COMMAND XmlParserTests -o -,txt
     -o "${CMAKE_CURRENT_BINARY_DIR}/xml-parser.txt,txt")
 
-set_tests_properties(communication_foundation serial_data_source communication_worker pic_text_protocol device_repository xml_config_loader xml_parser device_factory gui_factory device_service PROPERTIES TIMEOUT 15)
+set_tests_properties(communication_foundation serial_data_source communication_worker pic_text_protocol device_repository xml_config_loader xml_parser device_factory gui_factory device_service tcp_data_source PROPERTIES TIMEOUT 15)
 # The full Worker suite exceeds 15s; its individual timing assertions are unchanged.
 set_tests_properties(communication_worker PROPERTIES TIMEOUT 30)
 
@@ -77,7 +88,7 @@ if(WIN32)
         get_filename_component(compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
         list(APPEND runtime_environment "PATH=path_list_prepend:${compiler_bin}")
     endif()
-    set_tests_properties(communication_foundation serial_data_source communication_worker pic_text_protocol device_repository xml_config_loader xml_parser device_factory gui_factory device_service PROPERTIES
+    set_tests_properties(communication_foundation serial_data_source communication_worker pic_text_protocol device_repository xml_config_loader xml_parser device_factory gui_factory device_service tcp_data_source PROPERTIES
         ENVIRONMENT_MODIFICATION "${runtime_environment}"
     )
 endif()

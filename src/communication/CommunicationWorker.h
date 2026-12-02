@@ -42,7 +42,7 @@ private:
     explicit CommunicationWorker(SourceFactory factory, QObject* parent);
     ~CommunicationWorker() override;
     // Thread-safe commands. No slot or queued invocation executes inside run().
-    void open(const SerialSettings& settings);
+    void open(const ConnectionSettings& settings);
     void disconnectPort();
     void setInterCommandDelayMs(int delayMs);
     void enqueue(const Request& request);
@@ -53,7 +53,7 @@ private:
     QList<Request> takeQueuedLocked();
     void complete(const Request& request, Outcome outcome);
     struct Control {
-        SerialSettings settings;
+        ConnectionSettings settings;
         bool opening;
     };
     SourceFactory m_factory;

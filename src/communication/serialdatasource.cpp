@@ -2,6 +2,15 @@
 
 SerialDataSource::~SerialDataSource() { close(); }
 
+bool SerialDataSource::open(const ConnectionSettings& settings) {
+    const auto* serial = std::get_if<SerialSettings>(&settings);
+    if (!serial) {
+        m_error = QStringLiteral("Serial source requires serial settings.");
+        return false;
+    }
+    return open(*serial);
+}
+
 bool SerialDataSource::open(const SerialSettings& settings) {
     if (m_device) {
         m_error = QStringLiteral("Serial port is already open.");

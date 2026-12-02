@@ -78,7 +78,7 @@ public:
         QMutexLocker lock(&s->mutex);
         ++s->destroyed;
     }
-    bool open(const SerialSettings&) override {
+    bool open(const ConnectionSettings&) override {
         check();
         QMutexLocker lock(&s->mutex);
         if (parent()) ++s->affinityErrors;
